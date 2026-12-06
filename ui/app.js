@@ -56,8 +56,6 @@ let voicemail = { waiting: false, new: 0, old: 0, account: "" };
 let registered = false;
 // number -> "idle" | "ringing" | "busy" | "unknown"
 const blf = new Map();
-// A tel:/sip: link that arrived before we were registered.
-let pendingDial = null;
 
 const prefs = () => ({ ...DEFAULT_PREFS, ...load(STORE.prefs, {}) });
 function setPrefs(patch) {
@@ -649,11 +647,6 @@ function onRegistered() {
   applyForward();
   syncWatch.last = null;
   syncWatch();
-  if (pendingDial) {
-    const d = pendingDial;
-    pendingDial = null;
-    dial(d);
-  }
 }
 
 const accountKey = (a) => `${a.user}@${a.server}`;
@@ -686,7 +679,7 @@ async function register(e) {
   }
   save(STORE.account, { ...kept, voicemail: data.voicemail.trim() });
   if ($("remember-pw").checked) {
-    invoke("password_set", { account: accountKey(account), password }).catch((err) =>
+    invoke("password_set", { account: accountKey(account), secret: password }).catch((err) =>
       toast("Couldn't save the password in the keychain: " + err)
     );
   } else {
@@ -901,6 +894,7 @@ listen("update-progress", (e) => {
 function linkToDest(url) {
   let s = String(url).trim();
   try { s = decodeURIComponent(s); } catch {}
+  s = s.replace(/[\x00-\x1f\x7f<>"]/g, "");
   const lower = s.toLowerCase();
   if (lower.startsWith("sip:") || lower.startsWith("sips:")) return s.split("?")[0];
   s = s.replace(/^(tel|callto):(\/\/)?/i, "").split(/[;?]/)[0];
@@ -913,13 +907,14 @@ async function takeDialLink() {
   if (!url) return;
   const dest = linkToDest(url);
   if (!dest) return;
-  if (registered) dial(dest);
-  else {
-    pendingDial = dest;
-    $("dial").value = dest;
-    syncDial();
-    toast("Will call " + dest + " once you're signed in.");
-  }
+  // Never dial straight from a link: any web page or app can open one, so
+  // put the number in the dial box and let the person press Call.
+  settingsOpen = false;
+  render();
+  $("dial").value = dest;
+  syncDial();
+  $("btn-call").focus();
+  toast(registered ? "Press Call to dial " + dest + "." : "Sign in, then press Call to dial " + dest + ".");
 }
 
 // ---------- SIP events ----------

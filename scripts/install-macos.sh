@@ -17,6 +17,11 @@ echo "Finding the latest release of $repo..."
 feed=$(curl -fsSL "https://github.com/$repo/releases/latest/download/latest.json")
 url=$(printf '%s' "$feed" | plutil -extract platforms.darwin-aarch64.url raw -o - -)
 version=$(printf '%s' "$feed" | plutil -extract version raw -o - -)
+# Only install a download from this repository's own releases.
+case "$url" in
+  "https://github.com/$repo/releases/download/"*) ;;
+  *) echo "Unexpected download URL in the release feed: $url" >&2; exit 1 ;;
+esac
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

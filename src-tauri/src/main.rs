@@ -47,7 +47,13 @@ fn open_log(dir: PathBuf) {
     }
     let path = dir.join("sip.log");
     let _ = std::fs::rename(&path, dir.join("sip.prev.log"));
-    if let Ok(file) = File::create(&path) {
+    // The log holds SIP traffic (numbers, digest challenges), so keep it
+    // readable by this user only.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    if let Ok(file) = opts.open(&path) {
         let _ = LOG.set(Mutex::new(file));
         let _ = LOG_PATH.set(path);
     }
@@ -196,8 +202,8 @@ fn password_get(account: String) -> Option<String> {
 }
 
 #[tauri::command]
-fn password_set(account: String, password: String) -> Result<(), String> {
-    keyring_entry(&account)?.set_password(&password).map_err(|e| e.to_string())
+fn password_set(account: String, secret: String) -> Result<(), String> {
+    keyring_entry(&account)?.set_password(&secret).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -213,10 +219,7 @@ fn password_delete(account: String) {
 static PENDING_DIAL: Mutex<Option<String>> = Mutex::new(None);
 
 fn on_dial_links(app: &AppHandle, urls: Vec<String>) {
-    let Some(url) = urls.into_iter().find(|u| {
-        let u = u.to_ascii_lowercase();
-        u.starts_with("tel:") || u.starts_with("sip:") || u.starts_with("sips:") || u.starts_with("callto:")
-    }) else {
+    let Some(url) = urls.into_iter().find(|u| is_dial_link(u)) else {
         return;
     };
     log_line(&format!("open link {url}"));
@@ -225,6 +228,17 @@ fn on_dial_links(app: &AppHandle, urls: Vec<String>) {
     }
     show_main(app);
     let _ = app.emit("dial-link", ());
+}
+
+/// A tel:/sip:/sips:/callto: link of sane length with no control characters
+/// (raw or percent-encoded), so nothing from a link can end up as an extra
+/// SIP header or log line.
+fn is_dial_link(u: &str) -> bool {
+    let lower = u.to_ascii_lowercase();
+    ["tel:", "sip:", "sips:", "callto:"].iter().any(|s| lower.starts_with(s))
+        && u.len() <= 512
+        && !u.chars().any(|c| c.is_control())
+        && !["%0", "%1", "%7f"].iter().any(|p| lower.contains(p))
 }
 
 /// Hands the UI the pending link once, so a link that arrives before the
