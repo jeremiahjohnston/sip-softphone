@@ -145,7 +145,7 @@ impl Transport {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Account {
     pub server: String,
     /// 0 uses the transport's default port.
@@ -156,6 +156,21 @@ pub struct Account {
     pub auth_user: String,
     pub password: String,
     pub display_name: String,
+}
+
+/// Leaves the password out, so an account can be logged safely.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("server", &self.server)
+            .field("port", &self.port)
+            .field("transport", &self.transport)
+            .field("user", &self.user)
+            .field("auth_user", &self.auth_user)
+            .field("password", &"<redacted>")
+            .field("display_name", &self.display_name)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -238,6 +253,17 @@ fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
 }
 
+/// A call/transfer/forward/BLF target as a C string. Refuses characters that
+/// can't appear in a SIP URI and could otherwise break out of it into the
+/// message (line breaks, other control characters, `<`, `>`, `"`).
+fn target(s: &str, what: &'static str) -> Result<CString, Error> {
+    let s = s.trim();
+    if s.chars().any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"')) {
+        return Err(Error(-1, what));
+    }
+    Ok(c(s))
+}
+
 /// Starts the SIP stack. The handler is called from SIP worker threads.
 /// Only the first call's handler is kept.
 pub fn start<F>(handler: F, log_level: i32) -> Result<(), Error>
@@ -280,7 +306,7 @@ pub fn remove_account() -> Result<(), Error> {
 
 /// Dials an extension, number or full `sip:` URI. Returns the call id.
 pub fn call(dest: &str) -> Result<i32, Error> {
-    let d = c(dest.trim());
+    let d = target(dest, "call")?;
     match unsafe { sp_make_call(d.as_ptr()) } {
         id if id >= 0 => Ok(id),
         _ => Err(Error(-1, "call")),
@@ -314,7 +340,7 @@ pub fn set_hold(call_id: i32, hold: bool) -> Result<(), Error> {
 
 /// Blind transfer: sends the other party on `call_id` to `dest`.
 pub fn transfer(call_id: i32, dest: &str) -> Result<(), Error> {
-    let d = c(dest.trim());
+    let d = target(dest, "transfer")?;
     check(unsafe { sp_transfer(call_id, d.as_ptr()) }, "transfer")
 }
 
@@ -403,7 +429,8 @@ pub fn set_dnd(on: bool) {
 /// Forwards every incoming call to `dest` with a 302 redirect. `None` or an
 /// empty string turns forwarding off. Set it after the account is added.
 pub fn set_forward(dest: Option<&str>) {
-    let d = c(dest.unwrap_or("").trim());
+    // An unusable target turns forwarding off rather than sending a bad 302.
+    let d = target(dest.unwrap_or(""), "forward").unwrap_or_default();
     unsafe { sp_set_forward(d.as_ptr()) }
 }
 
@@ -412,7 +439,7 @@ pub fn set_forward(dest: Option<&str>) {
 pub fn watch(numbers: &[String]) -> Result<(), Error> {
     unsafe { sp_unwatch_all() };
     for n in numbers {
-        let n = c(n.trim());
+        let n = target(n, "watch")?;
         check(unsafe { sp_watch(n.as_ptr()) }, "watch")?;
     }
     Ok(())
@@ -429,7 +456,30 @@ pub fn shutdown() {
 
 #[cfg(test)]
 mod tests {
-    use super::Voicemail;
+    use super::{target, Account, Transport, Voicemail};
+
+    #[test]
+    fn target_rejects_header_injection() {
+        assert!(target("sip:1002@pbx\r\nX-Evil: 1", "call").is_err());
+        assert!(target("1002>;x", "call").is_err());
+        assert!(target("\"a\" <sip:1@b>", "call").is_err());
+        assert_eq!(target("  sip:1002@pbx;transport=tcp ", "call").unwrap().to_str().unwrap(), "sip:1002@pbx;transport=tcp");
+        assert_eq!(target("+15551234567", "call").unwrap().to_str().unwrap(), "+15551234567");
+    }
+
+    #[test]
+    fn account_debug_hides_password() {
+        let acc = Account {
+            server: "pbx".into(),
+            port: 0,
+            transport: Transport::Udp,
+            user: "1002".into(),
+            auth_user: String::new(),
+            password: "hunter2".into(),
+            display_name: String::new(),
+        };
+        assert!(!format!("{acc:?}").contains("hunter2"));
+    }
 
     #[test]
     fn parses_asterisk_summary() {

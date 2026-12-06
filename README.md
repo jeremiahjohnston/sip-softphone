@@ -19,8 +19,8 @@ Built with [Tauri](https://tauri.app) (Rust + web UI) on top of
 - Voicemail indicator: a badge with the new-message count from the PBX (SIP MWI); click it, or "Call voicemail" in the tray, to dial voicemail (set your system's voicemail number in Account; *97 is used if you leave it blank)
 - Do Not Disturb (header moon or tray menu) and call forwarding; turned-away calls still show in Recents
 - Password saved in the system keychain; signs in automatically at launch
-- Click-to-dial: tel:, sip: and callto: links open the app and dial
-- Auto-answer for intercom/paging calls (or all calls)
+- Click-to-dial: tel:, sip: and callto: links open the app with the number ready; press Call to dial
+- Auto-answer for intercom/paging calls from your phone system (or all calls)
 - BLF: contacts that are extensions show free / ringing / busy
 - Optional global hotkeys (answer, hang up, mute) and open at login
 - Microphone and speaker selection
@@ -187,8 +187,10 @@ See the top of `sipcore/examples/smoke.rs` for the other options.
 ## Connecting to your phone system
 
 - Enter the server, extension (or username) and password your phone system or
-  provider gave you. UDP on port 5060 is the usual default; TCP and TLS are
-  also available.
+  provider gave you. UDP on port 5060 is the usual default; TCP is also
+  available. TLS (and so SRTP-encrypted audio) isn't built in yet, so sign-in
+  and calls are not encrypted on the network: use it on a network you trust or
+  over a VPN.
 - On FreePBX, use a **PJSIP** extension (Chan SIP also works).
 - If you can call out but hear nothing, or calls drop after ~30 seconds, it's
   usually NAT or a firewall blocking the audio (RTP) ports, 10000-20000 on

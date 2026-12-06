@@ -29,6 +29,9 @@ static volatile int g_dnd;
 static char g_forward[512]; /* full URI, empty when off */
 /* The number each BLF buddy watches, indexed by buddy id. */
 static char g_watch[PJSUA_MAX_BUDDIES][64];
+/* Address the registrar answered our last successful REGISTER from. Only
+ * INVITEs arriving from there may ask to be auto-answered. */
+static char g_registrar_addr[PJ_INET6_ADDRSTRLEN + 10];
 
 static void build_uri(const char *dest, char *uri, size_t len);
 
@@ -83,6 +86,12 @@ static void on_reg_state2(pjsua_acc_id acc_id, pjsua_reg_info *info)
         return;
     snprintf(reason, sizeof(reason), "%.*s",
              (int)ai.status_text.slen, ai.status_text.ptr);
+    if (info->renew && ai.status / 100 == 2 && info->cbparam &&
+        info->cbparam->rdata)
+        snprintf(g_registrar_addr, sizeof(g_registrar_addr), "%s",
+                 info->cbparam->rdata->pkt_info.src_name);
+    else if (!info->renew)
+        g_registrar_addr[0] = '\0';
     emit(SP_EV_REG, info->renew && ai.status / 100 == 2 ? 1 : 0,
          ai.status, reason, NULL);
 }
@@ -101,14 +110,17 @@ static const char *state_name(pjsip_inv_state s)
 }
 
 /* True when the INVITE asks to be auto-answered: intercom/paging calls carry
- * "Call-Info: ...;answer-after=0" or an Alert-Info naming auto-answer. */
+ * "Call-Info: ...;answer-after=0" or an Alert-Info naming auto-answer.
+ * Honoured only when the INVITE came from our registrar: anyone else who can
+ * reach the phone could otherwise switch on its microphone with one header. */
 static pj_bool_t wants_auto_answer(pjsip_rx_data *rdata)
 {
     pjsip_msg *msg = rdata ? rdata->msg_info.msg : NULL;
     pjsip_hdr *h;
     char buf[512];
     int len, i;
-    if (!msg)
+    if (!msg || !g_registrar_addr[0] ||
+        strcmp(rdata->pkt_info.src_name, g_registrar_addr) != 0)
         return PJ_FALSE;
     for (h = msg->hdr.next; h != &msg->hdr; h = h->next) {
         pj_bool_t call_info = pj_stricmp2(&h->name, "Call-Info") == 0;
@@ -316,6 +328,8 @@ int sp_init(sp_event_cb cb, void *user, int log_level)
     pjsua_transport_create(PJSIP_TRANSPORT_UDP, &tcfg, &g_tp_udp);
     pjsua_transport_create(PJSIP_TRANSPORT_TCP, &tcfg, &g_tp_tcp);
 #if defined(PJSIP_HAS_TLS_TRANSPORT) && PJSIP_HAS_TLS_TRANSPORT
+    /* pjsip accepts any server certificate unless told otherwise. */
+    tcfg.tls_setting.verify_server = PJ_TRUE;
     pjsua_transport_create(PJSIP_TRANSPORT_TLS, &tcfg, &g_tp_tls);
 #endif
     if (g_tp_udp == PJSUA_INVALID_ID && g_tp_tcp == PJSUA_INVALID_ID) {
@@ -415,6 +429,7 @@ int sp_remove_account(void)
     if (!g_started)
         return PJ_EINVALIDOP;
     ensure_thread();
+    g_registrar_addr[0] = '\0';
     if (g_acc != PJSUA_INVALID_ID) {
         status = pjsua_acc_del(g_acc);
         g_acc = PJSUA_INVALID_ID;
