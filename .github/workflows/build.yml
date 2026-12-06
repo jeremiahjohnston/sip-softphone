@@ -17,7 +17,7 @@ env:
   RELEASE_REPO: ${{ vars.RELEASE_REPO }}
   # Exact Tauri CLI version, so a new npm release can't run with the signing key
   # until it's picked here on purpose.
-  TAURI_CLI: "@tauri-apps/cli@2.12.6"
+  TAURI_CLI: "@tauri-apps/cli@2.13.0"
 
 permissions:
   contents: read
