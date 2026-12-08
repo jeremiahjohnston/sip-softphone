@@ -51,7 +51,7 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libasound2", "libayatana-appindicator3-1"],
+        "depends": ["libasound2"],
         "recommends": ["pipewire-alsa | libasound2-plugins"]
       }
     },

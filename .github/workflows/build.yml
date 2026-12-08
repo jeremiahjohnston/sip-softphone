@@ -242,7 +242,7 @@ jobs:
           cat "$desktop"
           # Makes the installed app the handler for call links.
           for s in tel sip sips callto; do
-            grep -q "^MimeType=.*x-scheme-handler/$s;" "$desktop" || { echo "::error::$desktop doesn't claim $s: links"; exit 1; }
+            grep -qE "^MimeType=(.*;)?x-scheme-handler/$s(;|$)" "$desktop" || { echo "::error::$desktop doesn't claim $s: links"; exit 1; }
           done
           bin=$(find "$x/usr/bin" -type f | head -1)
           ldd "$bin"
