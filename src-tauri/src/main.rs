@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use sipcore::{Account, SipEvent, Transport};
 use tauri::image::Image;
@@ -78,10 +79,15 @@ fn show_log() -> Result<String, String> {
     let path = LOG_PATH.get().ok_or("No log file")?;
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    // explorer wants /select,"C:\path with spaces"; the usual argument
+    // quoting wraps the whole thing in quotes, which it doesn't understand.
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    let r = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let r = std::process::Command::new("xdg-open")
         .arg(path.parent().unwrap_or(path))
@@ -279,6 +285,27 @@ fn set_hotkeys(app: AppHandle, keys: Vec<(String, String)>) -> Result<(), String
     }
 }
 
+/// Why global hotkeys won't work in this session, if they won't. They go
+/// through X11, and a Wayland compositor only passes keys to an X11 client
+/// while one of its own windows has focus.
+#[tauri::command]
+fn hotkeys_warning() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if is_wayland() {
+        return Some(
+            "This is a Wayland session, where global hotkeys only work while the phone's window is focused. \
+             Log in with an X11 (Xorg) session to use them system-wide.",
+        );
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
@@ -297,6 +324,8 @@ fn set_autostart(app: AppHandle, on: bool) -> Result<(), String> {
 static MISSED_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
 static VOICEMAIL_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
 static DND_ITEM: OnceLock<CheckMenuItem<tauri::Wry>> = OnceLock::new();
+/// Whether the tray icon could be created, so closing the window can hide it.
+static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -501,6 +530,15 @@ fn open_releases(app: AppHandle) -> Result<(), String> {
 }
 
 fn main() {
+    // WebKitGTK's DMA-BUF renderer shows a blank window with NVIDIA's
+    // proprietary driver (and some VMs). The UI is light enough that the
+    // fallback renderer costs nothing noticeable. Must happen before GTK starts.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     tauri::Builder::default()
         // Must come first: a second launch (e.g. from a tel: link) hands its
         // arguments to this one and exits.
@@ -514,11 +552,6 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
-            if std::env::args().any(|a| a == MINIMIZED_ARG) {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
-                }
-            }
             if let Ok(dir) = app.path().app_log_dir() {
                 open_log(dir);
             }
@@ -552,7 +585,17 @@ fn main() {
                 4,
             )
             .map_err(|e| e.to_string())?;
-            build_tray(app.handle())?;
+            // Linux needs libayatana-appindicator for the tray. Without it the
+            // phone still works, it just quits when the window is closed.
+            match build_tray(app.handle()) {
+                Ok(()) => HAS_TRAY.store(true, Ordering::Relaxed),
+                Err(e) => log_line(&format!("no tray icon: {e}")),
+            }
+            if HAS_TRAY.load(Ordering::Relaxed) && std::env::args().any(|a| a == MINIMIZED_ARG) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             // Click-to-dial. AppImage and dev builds aren't registered by an
             // installer, so register the link types at runtime there.
             #[cfg(any(windows, target_os = "linux"))]
@@ -578,7 +621,9 @@ fn main() {
         .on_window_event(|window, event| {
             // Closing the window keeps the phone running in the tray so calls
             // still ring. Quit from the tray menu.
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if let (WindowEvent::CloseRequested { api, .. }, true) =
+                (event, HAS_TRAY.load(Ordering::Relaxed))
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -608,6 +653,7 @@ fn main() {
             password_delete,
             take_dial_link,
             set_hotkeys,
+            hotkeys_warning,
             get_autostart,
             set_autostart,
             app_version,

@@ -59,6 +59,47 @@ jobs:
             target/release/sip-softphone.exe
             target/release/bundle/nsis/*.exe
             target/release/bundle/nsis/*.exe.sig
+      - name: Smoke test (built exe)
+        shell: pwsh
+        run: ./scripts/smoke-windows.ps1 -Exe target/release/sip-softphone.exe
+      - name: Smoke test (installer)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\SIP Softphone\*.exe" | Where-Object { $_.Name -notlike "uninstall*" } | Select-Object -First 1
+          if (-not $exe) { throw "the installer put no app in $env:LOCALAPPDATA\SIP Softphone" }
+          Write-Host "Installed $($exe.FullName)"
+          # Listed under Settings > Apps > Default apps for call links.
+          $caps = Get-ItemPropertyValue "HKCU:\Software\RegisteredApplications" "SIP Softphone"
+          $tel = Get-ItemPropertyValue "HKCU:\$caps\URLAssociations" "tel"
+          $cmd = Get-ItemPropertyValue "HKCU:\Software\Classes\$tel\shell\open\command" "(default)"
+          if ($cmd -notlike "*$($exe.Name)*") { throw "tel: link command is '$cmd'" }
+          ./scripts/smoke-windows.ps1 -Exe $exe.FullName
+          $uninstall = Join-Path $exe.DirectoryName "uninstall.exe"
+          Start-Process -FilePath $uninstall -ArgumentList "/S" -Wait
+          Start-Sleep -Seconds 5
+          if (Get-ItemProperty "HKCU:\Software\RegisteredApplications" -Name "SIP Softphone" -ErrorAction SilentlyContinue) {
+            throw "the uninstaller left the Default apps entry"
+          }
+      - name: Check DLL imports
+        shell: pwsh
+        run: |
+          # Must not need the Visual C++ runtime, which a fresh Windows lacks.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $deps = & $dumpbin /nologo /dependents target/release/sip-softphone.exe | Where-Object { $_ -match "\.dll" } | ForEach-Object { $_.Trim() }
+          Write-Host "::notice title=Windows DLLs::$($deps -join ', ')"
+          $bad = $deps | Where-Object { $_ -match "^(vcruntime|msvcp)" }
+          if ($bad) { throw "needs the Visual C++ runtime: $bad" }
+      - name: Lint and test
+        shell: pwsh
+        run: |
+          $env:PJSIP_DIR = "$PWD/deps/pjproject"
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
   macos:
     runs-on: macos-latest
@@ -145,6 +186,11 @@ jobs:
             target/release/bundle/dmg/*.dmg
             target/release/bundle/macos/*.app.tar.gz
             target/release/bundle/macos/*.app.tar.gz.sig
+      - name: Lint and test
+        run: |
+          export PJSIP_DIR="$PWD/deps/pjsip"
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
   linux:
     # Oldest supported Ubuntu, so the binaries run on as many distros as possible.
@@ -186,6 +232,38 @@ jobs:
             target/release/bundle/deb/*.deb.sig
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/appimage/*.AppImage.sig
+      - name: Check .deb package
+        run: |
+          deb=$(ls target/release/bundle/deb/*.deb | head -1)
+          dpkg-deb -I "$deb"
+          dpkg-deb -f "$deb" Depends | grep -q libasound2 || { echo "::error::.deb doesn't depend on libasound2"; exit 1; }
+          x=$(mktemp -d); dpkg-deb -x "$deb" "$x"
+          desktop=$(find "$x/usr/share/applications" -name '*.desktop' | head -1)
+          cat "$desktop"
+          # Makes the installed app the handler for call links.
+          for s in tel sip sips callto; do
+            grep -q "^MimeType=.*x-scheme-handler/$s;" "$desktop" || { echo "::error::$desktop doesn't claim $s: links"; exit 1; }
+          done
+          bin=$(find "$x/usr/bin" -type f | head -1)
+          ldd "$bin"
+          ! ldd "$bin" | grep "not found"
+          echo "::notice title=Linux libraries::$(ldd "$bin" | grep -E 'asound|appindicator|webkit|dbus' | awk '{print $1}' | tr '\n' ' ')"
+      - name: Smoke test (.deb and AppImage)
+        run: |
+          sudo apt-get install -y xvfb xdg-utils desktop-file-utils
+          deb=$(ls target/release/bundle/deb/*.deb | head -1)
+          sudo apt-get install -y "./$deb"
+          app=$(dpkg -L "$(dpkg-deb -f "$deb" Package)" | grep '^/usr/bin/' | head -1)
+          echo "Installed $app"
+          xvfb-run -a dbus-run-session -- scripts/smoke-linux.sh "$app"
+          appimage=$(ls target/release/bundle/appimage/*.AppImage | head -1)
+          chmod +x "$appimage"
+          xvfb-run -a dbus-run-session -- scripts/smoke-linux.sh "$appimage" --appimage-extract-and-run
+      - name: Lint and test
+        run: |
+          export PJSIP_DIR="$PWD/deps/pjsip"
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
   release:
     # Every push to main becomes a release the app can update to.

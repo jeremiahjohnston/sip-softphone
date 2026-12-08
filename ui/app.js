@@ -802,10 +802,19 @@ async function applyHotkeys(announce) {
     : [];
   try {
     await invoke("set_hotkeys", { keys });
-    if (announce && p.hotkeys) toast("Hotkeys are on.");
+    if (announce && p.hotkeys) toast(hotkeysWarning || "Hotkeys are on.");
   } catch (err) {
     toast("These hotkeys couldn't be set (another app may use them): " + err);
   }
+}
+
+// Set when this desktop can't deliver global hotkeys (Linux under Wayland).
+let hotkeysWarning = null;
+
+async function loadHotkeysWarning() {
+  hotkeysWarning = await invoke("hotkeys_warning").catch(() => null);
+  $("hk-warning").textContent = hotkeysWarning || "";
+  $("hk-warning").classList.toggle("hidden", !hotkeysWarning);
 }
 
 function onHotkeyPrefsChange() {
@@ -1150,6 +1159,7 @@ applyAudio();
 fillCallPrefs();
 applyDnd();
 applyHotkeys(false);
+loadHotkeysWarning();
 loadAutostart();
 takeDialLink();
 autoRegister();

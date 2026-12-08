@@ -44,6 +44,17 @@
       "icons/icon.ico",
       "icons/icon.icns"
     ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libasound2", "libayatana-appindicator3-1"],
+        "recommends": ["pipewire-alsa | libasound2-plugins"]
+      }
+    },
     "macOS": {
       "infoPlist": "Info.plist",
       "signingIdentity": "-",
