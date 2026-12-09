@@ -64,6 +64,68 @@ Releases page instead and see that message, run
 `xattr -cr "/Applications/SIP Softphone.app"` once. Updates installed from
 inside the app never need either.
 
+### Installing on Windows
+
+Download `SIP-Softphone_<version>_x64-setup.exe` from the Releases page and run
+it. It installs for your user only, so it doesn't need an administrator.
+
+The installer isn't code-signed yet, so Windows SmartScreen says "Windows
+protected your PC". Click **More info**, then **Run anyway**. Updates
+installed from inside the app don't ask again.
+
+To have tel:, sip: and callto: links on web pages dial with this app, open
+**Settings > Apps > Default apps**, search for **SIP Softphone** (or scroll to
+"Choose defaults by link type"), and pick it for TEL, SIP and CALLTO. Windows
+doesn't let an app make itself the default.
+
+### Installing on Linux
+
+Two downloads, both for 64-bit x86:
+
+- **.deb** for Debian, Ubuntu, Mint, Pop!_OS and the like. It installs the
+  libraries it needs and registers the app for call links:
+
+  ```bash
+  sudo apt install ./SIP-Softphone_<version>_amd64.deb
+  ```
+
+  Start it from the app menu, or run `sip-softphone`.
+
+- **AppImage** for any other distribution. Make it executable and run it:
+
+  ```bash
+  chmod +x SIP-Softphone_<version>_amd64.AppImage
+  ./SIP-Softphone_<version>_amd64.AppImage
+  ```
+
+  AppImages need FUSE 2. If it says "dlopen(): error loading libfuse.so.2",
+  install it (`sudo apt install libfuse2t64` on Ubuntu 24.04 and later,
+  `libfuse2` on older ones) or run it with `--appimage-extract-and-run`.
+  The AppImage registers itself for call links the first time it runs.
+
+Things that work differently on Linux:
+
+- **Tray icon.** It uses the AppIndicator / StatusNotifier tray. KDE, Cinnamon,
+  XFCE, MATE and Ubuntu's own desktop show it; plain GNOME (Fedora, Debian)
+  needs the "AppIndicator and KStatusNotifierItem Support" extension. Clicking
+  the icon opens its menu (use **Open SIP Softphone**), and the hover tooltip
+  isn't shown. Closing the window hides the phone to the tray; if you can't
+  see the tray, launch the app again to bring the window back. If the tray
+  library (`libayatana-appindicator3-1`) is missing altogether, closing the
+  window quits instead.
+- **Global hotkeys** only work in an X11 (Xorg) session. Under Wayland, the
+  default on current Ubuntu and Fedora, they only fire while the phone's
+  window is focused; Settings shows a note when that's the case.
+- **Audio** goes through ALSA. On PipeWire and PulseAudio desktops (nearly all
+  of them) "System default" follows the microphone and speaker picked in the
+  desktop's sound settings; that needs `pipewire-alsa` or the PulseAudio ALSA
+  plugin (`libasound2-plugins`), which desktop installs have already.
+- **Saved password** goes to the Secret Service keyring (GNOME Keyring or
+  KWallet). Without one running, the app can't remember the password and says
+  so when you register.
+- **Updates** from inside the app replace the AppImage in place, or install
+  the new .deb with `pkexec`, which asks for your password.
+
 ### Release setup
 
 Releases need two things in the repository settings:
@@ -156,7 +218,8 @@ powershell -ExecutionPolicy Bypass -File scripts\run-windows.ps1
 ### Linux (Debian/Ubuntu)
 
 ```bash
-sudo apt install build-essential git pkg-config libasound2-dev libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev
+sudo apt install build-essential git pkg-config libasound2-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
 curl https://sh.rustup.rs -sSf | sh    # once
 scripts/build-pjsip-linux.sh           # once
 scripts/run-linux.sh

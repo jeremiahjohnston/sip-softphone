@@ -27,6 +27,10 @@ static pjmedia_port *g_ring_port;
 static pjsua_conf_port_id g_ring_slot = PJSUA_INVALID_ID;
 static volatile int g_dnd;
 static char g_forward[512]; /* full URI, empty when off */
+/* The microphone and speaker the user picked, or -1 for the system default. */
+static int g_cap_choice = -1;
+static int g_play_choice = -1;
+static pj_bool_t g_null_audio;
 /* The number each BLF buddy watches, indexed by buddy id. */
 static char g_watch[PJSUA_MAX_BUDDIES][64];
 /* Address the registrar answered our last successful REGISTER from. Only
@@ -277,6 +281,44 @@ static void on_mwi_info(pjsua_acc_id acc_id, pjsua_mwi_info *mwi_info)
     emit(SP_EV_MWI, -1, 0, body, NULL);
 }
 
+/* The device to use for a choice of -1 ("system default"). On Linux,
+ * pjmedia's own default is simply the first ALSA device that opens, which can
+ * be a resampler or JACK plugin rather than the desktop's sound server.
+ * ALSA's "default" PCM is what PipeWire and PulseAudio route to the selected
+ * microphone and speaker, so prefer it. */
+static int resolve_audio_dev(int choice, int input)
+{
+    if (choice >= 0)
+        return choice;
+#if defined(__linux__)
+    {
+        unsigned i, n = pjmedia_aud_dev_count();
+        for (i = 0; i < n; i++) {
+            pjmedia_aud_dev_info info;
+            if (pjmedia_aud_dev_get_info((pjmedia_aud_dev_index)i, &info) != PJ_SUCCESS)
+                continue;
+            if (strcmp(info.name, "default") == 0 &&
+                (input ? info.input_count : info.output_count) > 0)
+                return (int)i;
+        }
+    }
+#endif
+    return input ? PJMEDIA_AUD_DEFAULT_CAPTURE_DEV : PJMEDIA_AUD_DEFAULT_PLAYBACK_DEV;
+}
+
+static pj_status_t apply_audio_devs(void)
+{
+    pjsua_snd_dev_param p;
+    pjsua_snd_dev_param_default(&p);
+    p.capture_dev = resolve_audio_dev(g_cap_choice, 1);
+    p.playback_dev = resolve_audio_dev(g_play_choice, 0);
+    /* Only switch live during a call; otherwise just remember the choice so
+     * the microphone isn't opened while the phone is idle. */
+    if (pjsua_call_get_count() == 0)
+        p.mode |= PJSUA_SND_DEV_NO_IMMEDIATE_OPEN;
+    return pjsua_set_snd_dev2(&p);
+}
+
 int sp_init(sp_event_cb cb, void *user, int log_level)
 {
     pjsua_config cfg;
@@ -345,6 +387,10 @@ int sp_init(sp_event_cb cb, void *user, int log_level)
      * every call. */
     if (pjmedia_aud_dev_count() == 0)
         pjsua_set_null_snd_dev();
+#if defined(__linux__)
+    else
+        apply_audio_devs();
+#endif
 
     /* Tone generator for the ringer, mixed into the speaker on demand. */
     g_pool = pjsua_pool_create("ring", 1000, 1000);
@@ -541,8 +587,15 @@ int sp_audio_dev_count(void)
         return 0;
     ensure_thread();
     /* Refreshing invalidates device ids in use, so only do it when idle. */
-    if (pjsua_call_get_count() == 0)
+    if (pjsua_call_get_count() == 0) {
         pjmedia_aud_dev_refresh();
+#if defined(__linux__)
+        /* Ids may have moved with a device plugged in or out. */
+        if (!g_null_audio && pjmedia_aud_dev_count() > 0 &&
+            (g_cap_choice < 0 || g_play_choice < 0))
+            apply_audio_devs();
+#endif
+    }
     return (int)pjmedia_aud_dev_count();
 }
 
@@ -569,15 +622,10 @@ int sp_set_audio_devs(int capture, int playback)
     if (!g_started)
         return PJ_EINVALIDOP;
     ensure_thread();
-    pjsua_snd_dev_param p;
-    pjsua_snd_dev_param_default(&p);
-    p.capture_dev = capture < 0 ? PJMEDIA_AUD_DEFAULT_CAPTURE_DEV : capture;
-    p.playback_dev = playback < 0 ? PJMEDIA_AUD_DEFAULT_PLAYBACK_DEV : playback;
-    /* Only switch live during a call; otherwise just remember the choice so
-     * the microphone isn't opened while the phone is idle. */
-    if (pjsua_call_get_count() == 0)
-        p.mode |= PJSUA_SND_DEV_NO_IMMEDIATE_OPEN;
-    return pjsua_set_snd_dev2(&p);
+    g_null_audio = PJ_FALSE;
+    g_cap_choice = capture < 0 ? -1 : capture;
+    g_play_choice = playback < 0 ? -1 : playback;
+    return apply_audio_devs();
 }
 
 /* Ringtones built from tone generator patterns: {freq1, freq2, on, off}. */
@@ -668,6 +716,7 @@ int sp_use_null_audio(void)
     if (!g_started)
         return PJ_EINVALIDOP;
     ensure_thread();
+    g_null_audio = PJ_TRUE;
     return pjsua_set_null_snd_dev();
 }
 
