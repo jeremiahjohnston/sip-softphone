@@ -264,6 +264,11 @@ jobs:
           export PJSIP_DIR="$PWD/deps/pjsip"
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+      - name: Registration retry
+        # Fake registrar on a local UDP port; checks failed REGISTERs are retried.
+        run: |
+          export PJSIP_DIR="$PWD/deps/pjsip"
+          cargo run -p sipcore --example reg_retry
 
   release:
     # Every push to main becomes a release the app can update to.

@@ -36,6 +36,10 @@ static char g_watch[PJSUA_MAX_BUDDIES][64];
 /* Address the registrar answered our last successful REGISTER from. Only
  * INVITEs arriving from there may ask to be auto-answered. */
 static char g_registrar_addr[PJ_INET6_ADDRSTRLEN + 10];
+/* Our own registration retry (see schedule_reg_retry). Bumping the generation
+ * invalidates a retry that is already scheduled. */
+static volatile int g_reg_gen;
+static int g_reg_attempts;
 
 static void build_uri(const char *dest, char *uri, size_t len);
 
@@ -82,12 +86,75 @@ static void on_log(int level, const char *data, int len)
     emit(SP_EV_LOG, -1, level, buf, NULL);
 }
 
+/* pjsua only retries a failed registration itself for 408, 480, 5xx gateway
+ * and timeout codes and 6xx. Anything else leaves the account unregistered
+ * for good, including the 400 pjsip reports when the periodic re-REGISTER
+ * can't even be sent (network gone after sleep/wake or a Wi-Fi switch) and a
+ * 403 from FreeSWITCH. */
+static pj_bool_t pjsua_retries(int code)
+{
+    return code == 408 || code == 480 || code == 500 || code == 502 ||
+           code == 503 || code == 504 || code / 100 == 6;
+}
+
+static void reg_retry_cb(void *user_data);
+
+/* Wrong credentials get one try every five minutes, so a bad password doesn't
+ * get the phone banned by the PBX's fail2ban. Everything else backs off
+ * 5s, 15s, 30s, then every minute, with a little jitter. */
+static void schedule_reg_retry(int code)
+{
+    static const unsigned backoff[] = { 5, 15, 30, 60 };
+    unsigned sec, ms;
+    int gen;
+    if (code == 401 || code == 403 || code == 404 || code == 407)
+        sec = 300;
+    else
+        sec = backoff[g_reg_attempts < 3 ? g_reg_attempts : 3];
+    if (g_reg_attempts < 1000)
+        g_reg_attempts++;
+    ms = sec * 1000 + (unsigned)(pj_rand() % 3000);
+    gen = ++g_reg_gen;
+    PJ_LOG(3, ("shim", "Registration failed (%d), retrying in %u.%us",
+               code, ms / 1000, (ms % 1000) / 100));
+    pjsua_schedule_timer2(&reg_retry_cb, (void *)(pj_ssize_t)gen, ms);
+}
+
+static void reg_retry_cb(void *user_data)
+{
+    pjsua_acc_info ai;
+    pjsua_acc_id acc = g_acc;
+    pj_status_t status;
+    if ((int)(pj_ssize_t)user_data != g_reg_gen || acc == PJSUA_INVALID_ID ||
+        !pjsua_acc_is_valid(acc))
+        return;
+    if (pjsua_acc_get_info(acc, &ai) == PJ_SUCCESS &&
+        ai.status / 100 == 2 && ai.expires > 0)
+        return;
+    status = pjsua_acc_set_registration(acc, PJ_TRUE);
+    /* A REGISTER that can't be sent at all reports no result, so keep the
+     * retries going from here. */
+    if (status != PJ_SUCCESS && (int)(pj_ssize_t)user_data == g_reg_gen)
+        schedule_reg_retry(400);
+}
+
 static void on_reg_state2(pjsua_acc_id acc_id, pjsua_reg_info *info)
 {
     pjsua_acc_info ai;
     char reason[128];
     if (pjsua_acc_get_info(acc_id, &ai) != PJ_SUCCESS)
         return;
+    if (info->renew && acc_id == g_acc) {
+        int code = info->cbparam ? info->cbparam->code : (int)ai.status;
+        pj_bool_t failed = ai.status / 100 != 2 ||
+            (info->cbparam && info->cbparam->status != PJ_SUCCESS);
+        if (!failed) {
+            g_reg_attempts = 0;
+            g_reg_gen++;
+        } else if (!pjsua_retries(code)) {
+            schedule_reg_retry(code);
+        }
+    }
     snprintf(reason, sizeof(reason), "%.*s",
              (int)ai.status_text.slen, ai.status_text.ptr);
     if (info->renew && ai.status / 100 == 2 && info->cbparam &&
@@ -476,6 +543,8 @@ int sp_remove_account(void)
         return PJ_EINVALIDOP;
     ensure_thread();
     g_registrar_addr[0] = '\0';
+    g_reg_gen++;
+    g_reg_attempts = 0;
     if (g_acc != PJSUA_INVALID_ID) {
         status = pjsua_acc_del(g_acc);
         g_acc = PJSUA_INVALID_ID;
